@@ -1,8 +1,9 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ElementRef, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
+import { ToastrService } from 'ngx-toastr';
 import { ActivatedRoute } from '@angular/router';
 import { Case, CaseService } from '../../services/case.service';
 import html2canvas from 'html2canvas'; // Import the library
@@ -42,6 +43,13 @@ export class QcModalComponent implements OnInit, OnDestroy {
     screenRecordingTime = 'REC 0:00';
     private screenTimer: any;
     private screenChunks: Blob[] = [];
+    // Loaders
+    isSavingDraft: boolean = false;
+    isCompletingQc: boolean = false;
+    isDraftEnabled: boolean = true;
+
+    // Toastr (use inject to avoid metadata injection issues)
+    private toastr = inject(ToastrService);
 
     constructor(
         public caseService: CaseService,
@@ -62,6 +70,11 @@ export class QcModalComponent implements OnInit, OnDestroy {
             const loginUser = params['LoginUser'] || params['loginuser'];
             if (loginUser) {
                 this.loginUser = loginUser;
+            }
+
+            const isDraftEnabled = params['isDraftEnabled'] || params['isDraftEnabled'];
+            if (isDraftEnabled !== undefined) {
+                this.isDraftEnabled = isDraftEnabled === 'true';
             }
         });
     }
@@ -94,6 +107,10 @@ export class QcModalComponent implements OnInit, OnDestroy {
         this.currentTab = 'treatment_plan';
         this.currentAzureCredentials = null;
         this.currentFolderPath = '';
+
+        if (this.currentCase.imodifyUrl) {
+            this.loadViewer();
+        }
 
         // Optional: Auto-load if needed, but user asked to 'create a getapi'
     }
@@ -581,40 +598,63 @@ export class QcModalComponent implements OnInit, OnDestroy {
     }
 
     async saveDraft() {
+        this.isSavingDraft = true;
         this.currentCase.status = 'Draft';
         this.caseService.saveCase(this.currentCase);
-       await this.capturePanelSnapshot();       
-        const payload = this.generatePayload('Draft');
+        try {
+            await this.capturePanelSnapshot();
+            const payload = this.generatePayload('Draft');
 
-        this.caseService.saveCaseToApi(payload).subscribe({
-            next: (response: any) => {
-                console.log('API Response:', response);
-                alert('Case saved as Draft and sent to API!');
-            },
-            error: (error: any) => {
-                console.error('API Error:', error);
-                alert('Case saved locally, but API call failed. Check console for details.');
-            }
-        });
+            this.caseService.saveCaseToApi(payload).subscribe({
+                next: (response: any) => {
+                    console.log('API Response:', response);
+                    this.toastr.success('Case saved as Draft', 'Saved');
+                    this.isSavingDraft = false;
+                    this.cdr.detectChanges();
+                },
+                error: (error: any) => {
+                    console.error('API Error:', error);
+                    this.toastr.error('Case saved locally, but API call failed. Check console for details.', 'Save Failed');
+                    this.isSavingDraft = false;
+                    this.cdr.detectChanges();
+                }
+            });
+        } catch (err) {
+            console.error('SaveDraft flow error:', err);
+            this.isSavingDraft = false;
+            this.cdr.detectChanges();
+        }
     }
 
     async completeQc() {
+        this.isCompletingQc = true;
         this.currentCase.status = 'Completed';
         this.caseService.saveCase(this.currentCase);
-        await this.capturePanelSnapshot();
-        const payload = this.generatePayload('QC Completed');
-        this.caseService.saveCaseToApi(payload).subscribe({
-            next: (response: any) => {
-                console.log('API Response:', response);
-                alert('QC Completed and Saved to API!');
-                this.resetForm();
-            },
-            error: (error: any) => {
-                console.error('API Error:', error);
-                alert('QC Completed locally, but API call failed. Check console for details.');
-                this.resetForm();
-            }
-        });
+        try {
+            await this.capturePanelSnapshot();
+            const payload = this.generatePayload('QC Completed');
+            this.caseService.saveCaseToApi(payload).subscribe({
+                next: (response: any) => {
+                    console.log('API Response:', response);
+                    this.toastr.success('QC Completed saved.', 'Completed');
+                    this.isCompletingQc = false;
+                    // this.resetForm();
+                    this.cdr.detectChanges();
+                },
+                error: (error: any) => {
+                    console.error('API Error:', error);
+                    this.toastr.error('QC Completed locally, but API call failed. Check console for details.', 'Save Failed');
+                    this.isCompletingQc = false;
+                    // this.resetForm();
+                    this.cdr.detectChanges();
+                }
+            });
+        } catch (err) {
+            console.error('CompleteQc flow error:', err);
+            this.isCompletingQc = false;
+            this.resetForm();
+            this.cdr.detectChanges();
+        }
     }
 
     onCancel() {
